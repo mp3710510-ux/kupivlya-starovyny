@@ -497,3 +497,6 @@ h1, h2, h3, p, figure { margin: 0; }
   }
   .banner-object .banner-in { padding-top: 64px; }
 }
+
+/* заголовок главной длиннее, чем на внутренних страницах: шире строка, чтобы вышло три ровные строки */
+h1.h1-wide { max-width: 19ch; }
