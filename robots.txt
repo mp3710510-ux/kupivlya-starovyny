@@ -1,2 +1,4 @@
 User-agent: *
-Disallow: /
+Allow: /
+
+Sitemap: https://kupivlya-starovyny.com.ua/sitemap.xml
