@@ -183,6 +183,12 @@ h1, h2, h3, p, figure { margin: 0; }
 .form-status.is-ok { border-left-color: var(--ok); }
 .form-status.is-err { border-left-color: var(--error); }
 .form-status .btn-row { margin-top: 12px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 699px) { .form-status .btn { flex-direction: column; gap: 4px; padding: 8px 4px; } }
+.progress-label { display: block; font-variant-numeric: tabular-nums; }
+.progress { margin-top: 10px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.progress[hidden] { display: none; }
+.progress-fill { width: 0; height: 100%; border-radius: 3px; background: var(--bronze); transition: width .25s linear; }
+@media (prefers-reduced-motion: reduce) { .progress-fill { transition: none; } }
 
 /* ---------- секции ---------- */
 .sec { padding: 60px 0; background: var(--bg); }

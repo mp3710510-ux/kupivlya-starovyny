@@ -7,8 +7,13 @@
 // Формат запроса: POST, тело JSON (Content-Type text/plain, чтобы Apps Script принял без CORS-preflight):
 // { name, phone, message, page, lang, company, files: [{ name, type, data: "<base64 без префикса>" }] }
 // Ответ: {"ok":true} или {"ok":false,"error":"..."}. Сам скрипт лежит в C:\Users\zmnat\ikoni-pro-bot\Code.gs.
-// Обычно фото уменьшены до 1600 px и type = "image/jpeg". Если браузер не смог открыть файл
+// Обычно фото уменьшены до 1280 px и type = "image/jpeg". Если браузер не смог открыть файл
 // (HEIC/HEIF с iPhone и т. п.), он уходит как есть: с исходным именем и типом (например "image/heic").
+//
+// Прогресс. Настоящий прогресс загрузки здесь получить нельзя: подписка на xhr.upload (и потоковое тело
+// fetch) заставляет браузер слать CORS-preflight (OPTIONS), а Apps Script на него не отвечает — запрос
+// падает. Поэтому: подготовка фото — реальный счётчик обработанных файлов; загрузка — оценка по размеру
+// данных (полоска не доходит до 100%, пока скрипт не ответил); «Дякуємо!» — только после ответа {ok:true}.
 var FORM_ENDPOINT = 'https://script.google.com/macros/s/AKfycbyT30AaWiT_sAcSNl8WPBxiTE1lOmr2bZ_skKLiQI0MNOYlYZ6JIe1HLMH-I03lxKNVHg/exec';
 
 (function () {
@@ -17,8 +22,9 @@ var FORM_ENDPOINT = 'https://script.google.com/macros/s/AKfycbyT30AaWiT_sAcSNl8W
 
   var MAX_FILES = 10;
   var MAX_BYTES = 20 * 1024 * 1024;  // исходный файл до сжатия
-  var MAX_SIDE = 1600;
-  var QUALITY = 0.8;
+  var MAX_SIDE = 1280;
+  var QUALITY = 0.75;
+  var TIMEOUT_MS = 120000;           // дольше ждать ответа скрипта нет смысла
   var MIN_FILL_MS = 3000;            // быстрее человек форму не заполнит
 
   var lang = document.documentElement.lang === 'ru' ? 'ru' : 'uk';
@@ -31,7 +37,9 @@ var FORM_ENDPOINT = 'https://script.google.com/macros/s/AKfycbyT30AaWiT_sAcSNl8W
       broken: function (n) { return 'Не вдалося прочитати фото «' + n + '». Спробуйте інший файл.'; },
       remove: 'Видалити фото',
       sending: 'Надсилаємо…',
-      ok: 'Дякуємо! Ми зв’яжемося з вами найближчим часом.',
+      preparing: 'Готуємо фото…',
+      uploading: 'Завантажуємо фото…',
+      ok: 'Дякуємо! Заявку отримано, ми зв’яжемося з вами.',
       err: 'Помилка, спробуйте ще раз або напишіть у месенджер.',
       soon: 'Форма скоро запрацює. Поки що надішліть фото у Viber, WhatsApp або Telegram.'
     },
@@ -43,7 +51,9 @@ var FORM_ENDPOINT = 'https://script.google.com/macros/s/AKfycbyT30AaWiT_sAcSNl8W
       broken: function (n) { return 'Не удалось прочитать фото «' + n + '». Попробуйте другой файл.'; },
       remove: 'Удалить фото',
       sending: 'Отправляем…',
-      ok: 'Спасибо! Мы свяжемся с вами в ближайшее время.',
+      preparing: 'Готовим фото…',
+      uploading: 'Загружаем фото…',
+      ok: 'Спасибо! Заявка получена, мы свяжемся с вами.',
       err: 'Ошибка, попробуйте ещё раз или напишите в мессенджер.',
       soon: 'Форма скоро заработает. Пока что отправьте фото в Viber, WhatsApp или Telegram.'
     }
@@ -60,6 +70,15 @@ var FORM_ENDPOINT = 'https://script.google.com/macros/s/AKfycbyT30AaWiT_sAcSNl8W
   var submitText = submitBtn.textContent;
   var startedAt = Date.now();
   var files = []; // { file, url }
+
+  // ---------- прогрев: будим Apps Script заранее, пока человек заполняет форму ----------
+  // Лёгкий GET на тот же /exec (doGet отвечает {ok:true} и ничего не шлёт в Telegram). Один раз за визит.
+  var warmed = false;
+  function warmUp() {
+    if (warmed || !FORM_ENDPOINT || !window.fetch) return;
+    warmed = true;
+    try { fetch(FORM_ENDPOINT, { method: 'GET', mode: 'no-cors', cache: 'no-store' }).catch(function () {}); } catch (e) {}
+  }
 
   // ---------- телефон: маска +380 XX XXX XX XX ----------
   function digitsOf(v) {
@@ -83,7 +102,7 @@ var FORM_ENDPOINT = 'https://script.google.com/macros/s/AKfycbyT30AaWiT_sAcSNl8W
     phoneErr.textContent = on ? L.phone : '';
     phone.setAttribute('aria-invalid', on ? 'true' : 'false');
   }
-  phone.addEventListener('focus', function () { if (!phone.value) phone.value = '+380 '; });
+  phone.addEventListener('focus', function () { warmUp(); if (!phone.value) phone.value = '+380 '; });
   phone.addEventListener('blur', function () {
     if (digitsOf(phone.value).length === 0) { phone.value = ''; return; }
     if (!phoneValid()) showPhoneErr(true);
@@ -147,14 +166,14 @@ var FORM_ENDPOINT = 'https://script.google.com/macros/s/AKfycbyT30AaWiT_sAcSNl8W
     setPhotoErr(errs);
     render();
   }
-  fileInput.addEventListener('change', function () { addFiles(fileInput.files); fileInput.value = ''; });
+  fileInput.addEventListener('change', function () { warmUp(); addFiles(fileInput.files); fileInput.value = ''; });
   ['dragenter', 'dragover'].forEach(function (ev) {
     drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.add('over'); });
   });
   ['dragleave', 'drop'].forEach(function (ev) {
     drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.remove('over'); });
   });
-  drop.addEventListener('drop', function (e) { if (e.dataTransfer) addFiles(e.dataTransfer.files); });
+  drop.addEventListener('drop', function (e) { warmUp(); if (e.dataTransfer) addFiles(e.dataTransfer.files); });
 
   // уменьшение до MAX_SIDE по длинной стороне, JPEG QUALITY -> base64 без префикса
   function shrink(file) {
@@ -211,11 +230,48 @@ var FORM_ENDPOINT = 'https://script.google.com/macros/s/AKfycbyT30AaWiT_sAcSNl8W
   }
   function setStatus(kind, text, withButtons) {
     status.hidden = false;
+    status.removeAttribute('aria-busy');
     status.className = 'form-status' + (kind ? ' is-' + kind : '');
     status.textContent = text;
     if (withButtons) status.appendChild(messengers());
   }
+
+  // Статус с полоской: label — текст, pct — 0..100 (null — полоски нет), showPct — дописать «45%».
+  var bar = null;
+  function setProgress(label, pct, showPct) {
+    if (!bar) {
+      status.hidden = false;
+      status.className = 'form-status is-progress';
+      status.setAttribute('aria-busy', 'true');
+      status.textContent = '';
+      bar = {
+        text: document.createElement('span'),
+        track: document.createElement('div'),
+        fill: document.createElement('div')
+      };
+      bar.text.className = 'progress-label';
+      bar.track.className = 'progress';
+      bar.track.setAttribute('role', 'progressbar');
+      bar.track.setAttribute('aria-valuemin', '0');
+      bar.track.setAttribute('aria-valuemax', '100');
+      bar.fill.className = 'progress-fill';
+      bar.track.appendChild(bar.fill);
+      status.appendChild(bar.text);
+      status.appendChild(bar.track);
+    }
+    var p = pct === null ? null : Math.max(0, Math.min(100, Math.round(pct)));
+    bar.text.textContent = label + (showPct && p !== null ? ' ' + p + '%' : '');
+    bar.track.hidden = p === null;
+    if (p !== null) {
+      bar.fill.style.width = p + '%';
+      bar.track.setAttribute('aria-valuenow', String(p));
+    }
+  }
+  function dropProgress() { bar = null; }
+
+  var sending = false;
   function busy(on) {
+    sending = on;
     submitBtn.disabled = on;
     submitBtn.textContent = on ? L.sending : submitText;
   }
@@ -223,13 +279,61 @@ var FORM_ENDPOINT = 'https://script.google.com/macros/s/AKfycbyT30AaWiT_sAcSNl8W
     form.reset();
     files.forEach(function (it) { URL.revokeObjectURL(it.url); });
     files = []; render();
+    dropProgress();
     setStatus('ok', L.ok);
     if (window.ikoniTrack) window.ikoniTrack('form', form.getAttribute('data-loc'));
+  }
+  function fail() {
+    busy(false);
+    dropProgress();
+    setStatus('err', L.err, true);
+  }
+
+  // Фото готовим по одному (меньше памяти на телефоне) и показываем, сколько готово.
+  function prepareAll(list, onStep) {
+    var out = [];
+    var chain = Promise.resolve();
+    list.forEach(function (it, i) {
+      chain = chain.then(function () { return prepare(it.file); })
+        .then(function (r) { out.push(r); onStep(i + 1, list.length); });
+    });
+    return chain.then(function () { return out; });
+  }
+
+  // POST без подписки на xhr.upload (иначе браузер шлёт preflight, а Apps Script его не принимает).
+  function send(body) {
+    return new Promise(function (resolve, reject) {
+      var x = new XMLHttpRequest();
+      x.open('POST', FORM_ENDPOINT);
+      x.setRequestHeader('Content-Type', 'text/plain;charset=utf-8');
+      x.timeout = TIMEOUT_MS;
+      x.onload = function () {
+        var res = null;
+        try { res = JSON.parse(x.responseText); } catch (e) {}
+        if (x.status >= 200 && x.status < 300 && res && res.ok === true) resolve();
+        else reject(new Error(res && res.error ? res.error : 'HTTP ' + x.status));
+      };
+      x.onerror = function () { reject(new Error('network')); };
+      x.ontimeout = function () { reject(new Error('timeout')); };
+      x.send(body);
+    });
+  }
+
+  // Оценка хода загрузки по объёму данных: ~150 КБ/с плюс время скрипта на отправку в Telegram.
+  // До 80% полоска идёт равномерно, дальше замедляется и стоит на 95%, пока не придёт ответ.
+  function estimate(bytes, count) {
+    var sec = 2.5 + bytes / 150000 + 0.3 * count;
+    var t0 = Date.now();
+    return function () {
+      var x = (Date.now() - t0) / 1000 / sec;
+      return x < 0.8 ? x * 100 : 80 + 15 * (1 - Math.exp(-(x - 0.8) * 3));
+    };
   }
 
   // ---------- отправка ----------
   form.addEventListener('submit', function (e) {
     e.preventDefault();
+    if (sending) return;
     status.hidden = true;
     if (!phoneValid()) { showPhoneErr(true); phone.focus(); return; }
 
@@ -240,10 +344,16 @@ var FORM_ENDPOINT = 'https://script.google.com/macros/s/AKfycbyT30AaWiT_sAcSNl8W
     if (!FORM_ENDPOINT) { setStatus('', L.soon, true); return; }
 
     busy(true);
-    setStatus('', L.sending);
-    Promise.all(files.map(function (it) { return prepare(it.file); }))
+    warmUp();
+    var withPhotos = files.length > 0;
+    dropProgress();
+    if (withPhotos) setProgress(L.preparing, 0, false);
+    else setProgress(L.sending, null, false);
+
+    var timer = null;
+    prepareAll(files, function (n, total) { setProgress(L.preparing, n / total * 100, false); })
       .then(function (photos) {
-        var payload = {
+        var body = JSON.stringify({
           name: form.elements.name.value.trim(),
           phone: '+380' + digitsOf(phone.value),
           message: form.elements.message.value.trim(),
@@ -251,15 +361,20 @@ var FORM_ENDPOINT = 'https://script.google.com/macros/s/AKfycbyT30AaWiT_sAcSNl8W
           lang: lang,
           company: trap ? trap.value : '',
           files: photos
-        };
-        return fetch(FORM_ENDPOINT, {
-          method: 'POST',
-          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-          body: JSON.stringify(payload)
         });
+        if (withPhotos) {
+          var progress = estimate(body.length, photos.length);
+          setProgress(L.uploading, 0, true);
+          timer = setInterval(function () { setProgress(L.uploading, progress(), true); }, 200);
+        }
+        return send(body);
       })
-      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-      .then(function (res) { if (!res || res.ok !== true) throw new Error(res && res.error || 'bad response'); busy(false); done(); })
-      .catch(function () { busy(false); setStatus('err', L.err, true); });
+      .then(function () {
+        clearInterval(timer);
+        if (withPhotos) setProgress(L.uploading, 100, true);
+        busy(false);
+        done();
+      })
+      .catch(function () { clearInterval(timer); fail(); });
   });
 })();
