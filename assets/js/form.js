@@ -2,13 +2,14 @@
 //
 // FORM_ENDPOINT: сюда потом вставится ссылка на веб-приложение Google Apps Script
 // (вида https://script.google.com/macros/s/XXXXXXXX/exec), которое перешлёт заявку в Telegram-бота.
-// Пока строка пустая, форма ничего не отправляет и показывает сообщение «скоро заработает».
+// Если строку очистить, форма ничего не отправляет и показывает сообщение «скоро заработает».
 //
 // Формат запроса: POST, тело JSON (Content-Type text/plain, чтобы Apps Script принял без CORS-preflight):
-// { name, phone, message, page, lang, photos: [{ name, type, data: "<base64 без префикса>" }] }
+// { name, phone, message, page, lang, company, files: [{ name, type, data: "<base64 без префикса>" }] }
+// Ответ: {"ok":true} или {"ok":false,"error":"..."}. Сам скрипт лежит в C:\Users\zmnat\ikoni-pro-bot\Code.gs.
 // Обычно фото уменьшены до 1600 px и type = "image/jpeg". Если браузер не смог открыть файл
 // (HEIC/HEIF с iPhone и т. п.), он уходит как есть: с исходным именем и типом (например "image/heic").
-var FORM_ENDPOINT = '';
+var FORM_ENDPOINT = 'https://script.google.com/macros/s/AKfycbyT30AaWiT_sAcSNl8WPBxiTE1lOmr2bZ_skKLiQI0MNOYlYZ6JIe1HLMH-I03lxKNVHg/exec';
 
 (function () {
   var form = document.getElementById('est-form');
@@ -248,7 +249,8 @@ var FORM_ENDPOINT = '';
           message: form.elements.message.value.trim(),
           page: location.href,
           lang: lang,
-          photos: photos
+          company: trap ? trap.value : '',
+          files: photos
         };
         return fetch(FORM_ENDPOINT, {
           method: 'POST',
@@ -256,7 +258,8 @@ var FORM_ENDPOINT = '';
           body: JSON.stringify(payload)
         });
       })
-      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); busy(false); done(); })
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(function (res) { if (!res || res.ok !== true) throw new Error(res && res.error || 'bad response'); busy(false); done(); })
       .catch(function () { busy(false); setStatus('err', L.err, true); });
   });
 })();
